@@ -1,21 +1,21 @@
 import {
-  DEFAULT_SETTINGS, LIST_MAX, branchName, branchPrefix, branchPrefixChoices, buildClipboard, buildListClipboard,
-  escapeXml, extractKey, extractSearch, gitSwitch, isJiraCloudHost, issueUrl, keysInText, keysJql, searchUrl,
-  siteOrigin, textSearchJql, ticketValues,
+  FORMAT_COMMANDS, LEGACY_FORMAT_KEYS, LIST_MAX, branchName, branchPrefix, branchPrefixChoices,
+  buildFormatClipboard, buildFormatListClipboard, escapeXml, extractBoard, extractKey, extractSearch, fieldValues,
+  findFormat, formatFields, formatsFromLegacy, gitSwitch, isJiraCloudHost, issueUrl, keysInText, keysJql, matchFields,
+  nextNewsState, pendingNews, searchUrl, settingsFrom, siteOrigin, textSearchJql, ticketValues, whatsNewAfter,
 } from './lib/format.js';
 import {
-  mountMenu, pickTickets, readDev, readSelection, readTicket, runSearch, showToast,
+  mountMenu, pickTickets, readBoard, readDev, readFields, readSelection, readTicket, runSearch, showToast,
 } from './lib/inject.js';
 
 const COMMAND = {
   menu: 'open-menu',
-  link: 'copy-link',
+  copyAs: 'copy-as',
   branch: 'copy-branch',
   pr: 'open-pr',
   list: 'copy-list',
 };
-const MENU_MARKDOWN = 'copy-markdown';
-const MENU_URL = 'copy-url';
+const MENU_FORMAT = 'format:';
 const MENU_ISSUE_LINK = 'copy-issue-link';
 const MENU_SELECTION = 'open-selection';
 
@@ -31,27 +31,51 @@ const EXACT_KEY = /^[A-Za-z][A-Za-z0-9_]*-\d+$/;
 // ---------- Entry points ----------
 
 chrome.runtime.onInstalled.addListener(async (details) => {
-  if (details.reason === 'update') await migrateSettings();
-  chrome.contextMenus.removeAll(() => {
-    // Right-click on the toolbar icon. Chrome adds its own "Options" entry below these.
-    chrome.contextMenus.create({ id: MENU_MARKDOWN, title: 'Copy as Markdown', contexts: ['action'] });
-    chrome.contextMenus.create({ id: MENU_URL, title: 'Copy URL', contexts: ['action'] });
-    // Right-click on a ticket link: board card keys, search result keys, links in Confluence.
-    chrome.contextMenus.create({
-      id: MENU_ISSUE_LINK,
-      title: 'Copy Jira link',
-      contexts: ['link'],
-      targetUrlPatterns: ['*://*/*browse/*'],
-      documentUrlPatterns: ['https://*.atlassian.net/*'],
-    });
-    // Right-click on selected text anywhere. Chrome passes the selection, so no page access is needed.
-    chrome.contextMenus.create({ id: MENU_SELECTION, title: 'Open in Jira: %s', contexts: ['selection'] });
-  });
+  if (details.reason === 'update') {
+    await migrateSettings();
+    // The menu shows what's new after an update that brings a note. A new install starts without one.
+    const note = whatsNewAfter(details.previousVersion);
+    if (note) await chrome.storage.local.set({ news: { version: note.version, shown: 0, dismissed: false } });
+  }
+  await rebuildContextMenus();
 });
+
+// The toolbar icon's right-click menu lists the formats, so it follows every change in Options.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'sync' && changes.formats) rebuildContextMenus();
+});
+
+let menusBuilt = Promise.resolve();
+
+function rebuildContextMenus() {
+  menusBuilt = menusBuilt.then(buildContextMenus, buildContextMenus);
+  return menusBuilt;
+}
+
+async function buildContextMenus() {
+  const { formats } = await loadSettings();
+  await chrome.contextMenus.removeAll();
+  // Right-click on the toolbar icon: every format but the first, which a click already copies.
+  // Chrome adds its own "Options" entry below these and allows only a few on top.
+  const limit = chrome.contextMenus.ACTION_MENU_TOP_LEVEL_LIMIT ?? 6;
+  for (const format of formats.slice(1, 1 + limit)) {
+    chrome.contextMenus.create({ id: MENU_FORMAT + format.id, title: `Copy as ${format.name}`, contexts: ['action'] });
+  }
+  // Right-click on a ticket link: board card keys, search result keys, links in Confluence.
+  chrome.contextMenus.create({
+    id: MENU_ISSUE_LINK,
+    title: 'Copy Jira link',
+    contexts: ['link'],
+    targetUrlPatterns: ['*://*/*browse/*'],
+    documentUrlPatterns: ['https://*.atlassian.net/*'],
+  });
+  // Right-click on selected text anywhere. Chrome passes the selection, so no page access is needed.
+  chrome.contextMenus.create({ id: MENU_SELECTION, title: 'Open in Jira: %s', contexts: ['selection'] });
+}
 
 chrome.action.onClicked.addListener((tab) => {
   rememberSite(tab);
-  copyTicket(tab, 'link');
+  copyTicket(tab);
 });
 
 chrome.commands.onCommand.addListener(async (command, tab) => {
@@ -64,27 +88,56 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
     return;
   }
   rememberSite(target);
+  const formatIndex = FORMAT_COMMANDS.indexOf(command);
   if (command === COMMAND.menu) await openMenu(target);
-  else if (command === COMMAND.link) await copyTicket(target, 'link');
+  else if (formatIndex >= 0) await copyInFormat(target, formatIndex);
+  else if (command === COMMAND.copyAs) await openMenu(target, 'formats');
   else if (command === COMMAND.branch) await copyBranch(target);
   else if (command === COMMAND.pr) await openPullRequest(target);
-  else if (command === COMMAND.list) await copyList(target, 'list');
+  else if (command === COMMAND.list) await copyResults(target);
 });
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (!tab) return;
   rememberSite(tab);
-  if (info.menuItemId === MENU_MARKDOWN) copyTicket(tab, 'markdown');
-  else if (info.menuItemId === MENU_URL) copyTicket(tab, 'url');
-  else if (info.menuItemId === MENU_ISSUE_LINK) copyTicket(tab, 'link', info.linkUrl);
-  else if (info.menuItemId === MENU_SELECTION) openFromSelection(tab, info.selectionText ?? '');
+  const id = String(info.menuItemId);
+  if (id.startsWith(MENU_FORMAT)) copyTicket(tab, id.slice(MENU_FORMAT.length));
+  else if (id === MENU_ISSUE_LINK) copyTicket(tab, undefined, info.linkUrl);
+  else if (id === MENU_SELECTION) openFromSelection(tab, info.selectionText ?? '');
 });
 
-// ---------- Copy the ticket link (unchanged behaviour) ----------
+// ---------- Copy in a format ----------
 
 /**
- * Copies the ticket open in the tab, or the ticket a right-clicked link points to.
- * The clipboard is only touched when a key was found.
+ * A format's shortcut: the open ticket, else every ticket of the search, else a column of the
+ * board, which the menu asks for.
+ */
+async function copyInFormat(tab, index) {
+  const { formats } = await loadSettings();
+  const format = formats[index];
+  if (!format) {
+    await notify(tab.id, 'err', `There is no format ${index + 1}`,
+      `You have ${formats.length} format${formats.length === 1 ? '' : 's'}. Add more in Options.`);
+    return;
+  }
+  const url = tab.url ?? '';
+  if (extractKey(url)) await copyTicket(tab, format.id);
+  else if (extractSearch(url)) await copyList(tab, format.id);
+  else if (extractBoard(url)) await openMenu(tab, 'columns', format.id);
+  else await notify(tab.id, 'err', 'No Jira ticket, search or board on this page', 'Open one, then try again.');
+}
+
+/** The "Copy results as a list" shortcut: the search in the first format, or a column of the board. */
+async function copyResults(tab) {
+  const url = tab.url ?? '';
+  if (extractSearch(url)) await copyList(tab);
+  else if (extractBoard(url)) await openMenu(tab, 'columns', (await loadSettings()).formats[0].id);
+  else await notify(tab.id, 'err', 'No Jira search or board on this page', 'Open a search, a saved filter or a board, then try again.');
+}
+
+/**
+ * Copies the ticket open in the tab, or the ticket a right-clicked link points to, in the format
+ * with this id (the first format when there's none). The clipboard is only touched when a key was found.
  */
 async function copyTicket(tab, formatId, linkUrl) {
   const source = linkUrl ?? tab.url ?? '';
@@ -95,12 +148,11 @@ async function copyTicket(tab, formatId, linkUrl) {
   }
 
   const origin = new URL(source).origin;
-  const [ticket, settings] = await Promise.all([
-    runInTab(tab.id, readTicket, [key, origin, !linkUrl]),
-    loadSettings(),
-  ]);
-  const values = ticketValues({ ...ticket, key }, origin);
-  const clip = buildClipboard(formatId, values, settings);
+  const settings = await loadSettings();
+  const format = findFormat(settings.formats, formatId);
+  const fields = await resolveFields(tab.id, origin, [format]);
+  const ticket = await runInTab(tab.id, readTicket, [key, origin, !linkUrl, Object.values(fields.ids)]);
+  const clip = buildFormatClipboard(format, ticketValues(withFields({ ...ticket, key }, fields), origin));
   if (!await copyOrReport(tab.id, clip)) return;
 
   if (clip.usesSummary && !ticket?.summary) {
@@ -108,12 +160,49 @@ async function copyTicket(tab, formatId, linkUrl) {
       'Jira did not return it. Reload the page if your session expired.');
     return;
   }
-  const title = {
-    link: `Copied ${key}`,
-    markdown: `Copied ${key} as Markdown`,
-    url: `Copied the URL of ${key}`,
-  }[formatId];
-  await notify(tab.id, 'ok', title, clip.preview);
+  const first = format.id === settings.formats[0].id;
+  const problem = fieldProblem(fields, ticket?.source === 'rest');
+  await notify(tab.id, problem ? 'warn' : 'ok', first ? `Copied ${key}` : `Copied ${key} as ${format.name}`,
+    problem ?? clip.preview);
+}
+
+// ---------- Jira fields in formats ----------
+
+// Each site's field list, read once while the service worker lives.
+const fieldLists = new Map();
+
+/**
+ * The Jira fields these formats name, found in the site's field list.
+ * Returns { ids: { lowercase name: field ID }, missing: [names], failed? }. Makes no request when
+ * the formats use only built-in placeholders.
+ */
+async function resolveFields(tabId, origin, formats) {
+  const names = [...new Map(formats.flatMap(formatFields).map((n) => [n.toLowerCase(), n])).values()];
+  if (!names.length) return { ids: {}, missing: [] };
+  let list = fieldLists.get(origin);
+  if (!list) {
+    const result = await runInTab(tabId, readFields, [origin]);
+    if (!result?.ok) return { ids: {}, missing: names, failed: true };
+    list = result.fields;
+    fieldLists.set(origin, list);
+  }
+  return matchFields(names, list);
+}
+
+/** The ticket with its Jira fields as text in extra, ready for ticketValues(). */
+function withFields(ticket, fields) {
+  return { ...ticket, extra: fieldValues(ticket?.raw, fields.ids) };
+}
+
+/** What the notice says when fields couldn't be filled in, or null. read: Jira returned the ticket. */
+function fieldProblem(fields, read = true) {
+  const quote = (names) => names.map((n) => `"${n}"`).join(', ');
+  if (fields.failed) return `Jira did not return its field list, so ${quote(fields.missing)} stayed as typed.`;
+  if (fields.missing.length) {
+    return `Jira has no field named ${quote(fields.missing)}, so ${fields.missing.length === 1 ? 'it' : 'they'} stayed as typed.`;
+  }
+  if (!read && Object.keys(fields.ids).length) return 'Jira did not return the ticket, so its fields are left out.';
+  return null;
 }
 
 // ---------- 1. Branch name ----------
@@ -176,7 +265,10 @@ async function copyList(tab, formatId) {
     return;
   }
   const origin = new URL(tab.url).origin;
-  const [result, settings] = await Promise.all([runInTab(tab.id, runSearch, [origin, search, LIST_MAX]), loadSettings()]);
+  const settings = await loadSettings();
+  const format = findFormat(settings.formats, formatId);
+  const fields = await resolveFields(tab.id, origin, [format]);
+  const result = await runInTab(tab.id, runSearch, [origin, search, LIST_MAX, Object.values(fields.ids)]);
   if (!result?.ok) {
     await notify(tab.id, 'err', 'Could not run this search', result?.error ?? 'The page did not answer. Reload it and try again.');
     return;
@@ -186,11 +278,77 @@ async function copyList(tab, formatId) {
     await notify(tab.id, 'warn', 'This search has no tickets', 'Nothing was copied.');
     return;
   }
-  const clip = buildListClipboard(formatId, issues, origin, settings);
+  const clip = buildFormatListClipboard(format, issues.map((i) => withFields(i, fields)), origin);
   if (!await copyOrReport(tab.id, clip)) return;
   const count = more ? `the first ${issues.length} tickets` : `${issues.length} ticket${issues.length === 1 ? '' : 's'}`;
-  const as = formatId === 'markdown' ? 'as Markdown' : 'as a list';
-  await notify(tab.id, 'ok', `Copied ${count} ${as}`, `${issues[0].key} - ${issues[0].summary}`);
+  const problem = fieldProblem(fields);
+  await notify(tab.id, problem ? 'warn' : 'ok', `Copied ${count} as ${format.name}`,
+    problem ?? `${issues[0].key} - ${issues[0].summary}`);
+}
+
+// ---------- 3. Board columns ----------
+
+/** The board in the tab with its columns and tickets, plus the filters that applied and those that didn't. */
+async function boardData(tab, fieldIds = []) {
+  const board = extractBoard(tab?.url ?? '');
+  if (!board) return { ok: false, error: 'No Jira board in this tab.' };
+  const result = await runInTab(tab.id, readBoard, [new URL(tab.url).origin, board, LIST_MAX, fieldIds]);
+  if (!result?.ok) return { ok: false, error: result?.error ?? 'The page did not answer. Reload it and try again.' };
+  const people = board.assignees.length;
+  const applied = [...result.applied, ...(people ? [`${people} ${people === 1 ? 'person' : 'people'}`] : [])];
+  return { ...result, applied, ignored: board.ignored };
+}
+
+/** What the menu's column picker shows: names, counts and the first keys. */
+async function boardColumns(tab) {
+  const data = await boardData(tab);
+  if (!data.ok) return data;
+  return {
+    ok: true,
+    name: data.name,
+    sprint: data.sprint,
+    applied: data.applied,
+    ignored: data.ignored,
+    columns: data.columns.map((c) => ({ name: c.name, total: c.total, keys: c.issues.slice(0, 3).map((i) => i.key) })),
+  };
+}
+
+/** Copies one column of the board, or all of them with column -1, in the format with this id. */
+async function copyBoard(tab, formatId, column) {
+  const settings = await loadSettings();
+  const format = findFormat(settings.formats, formatId);
+  const fields = extractBoard(tab?.url ?? '')
+    ? await resolveFields(tab.id, new URL(tab.url).origin, [format])
+    : { ids: {}, missing: [] };
+  const data = await boardData(tab, Object.values(fields.ids));
+  if (!data.ok) {
+    await notify(tab.id, 'err', 'Could not read this board', data.error);
+    return;
+  }
+  const all = column === -1;
+  const picked = all ? null : data.columns[column];
+  if (!all && !picked) {
+    await notify(tab.id, 'err', 'That column is gone', 'The board changed. Open the menu again.');
+    return;
+  }
+  const where = all ? 'the board' : picked.name;
+  const total = all ? data.columns.reduce((n, c) => n + c.total, 0) : picked.total;
+  const issues = (all ? data.columns.flatMap((c) => c.issues) : picked.issues).slice(0, LIST_MAX);
+  const filters = [
+    data.applied.length ? `Filtered by ${data.applied.join(', ')}` : '',
+    data.ignored.length ? `Not filtered by ${data.ignored.join(', ')}` : '',
+  ].filter(Boolean).join('. ');
+  if (!issues.length) {
+    await notify(tab.id, 'warn', `No tickets in ${where}`, filters || 'Nothing was copied.');
+    return;
+  }
+  const clip = buildFormatListClipboard(format, issues.map((i) => withFields(i, fields)), new URL(tab.url).origin);
+  if (!await copyOrReport(tab.id, clip)) return;
+  const count = total > issues.length ? `the first ${issues.length} of ${total} tickets`
+    : `${issues.length} ticket${issues.length === 1 ? '' : 's'}`;
+  const problem = fieldProblem(fields);
+  await notify(tab.id, data.ignored.length || problem ? 'warn' : 'ok', `Copied ${count} from ${where} as ${format.name}`,
+    [problem, filters].filter(Boolean).join(' ') || `${issues[0].key} - ${issues[0].summary}`);
 }
 
 // ---------- 5. Keys in selected text ----------
@@ -239,17 +397,23 @@ async function rememberSite(tab) {
 }
 
 /**
- * Version 1.2 had one setting, bugfixTypes (for example "Bug, Defect"), for the types that get bugfix/.
- * From 1.3 each type has its own line in branchRules. Carry a saved value over once.
+ * Carries saved settings over from older versions, once.
+ * 1.2 had bugfixTypes (for example "Bug, Defect"); from 1.3 each type has its own line in branchRules.
+ * 1.4 had four fixed templates (linkText, plainText, markdown, url); from 1.5 they are formats.
  */
 async function migrateSettings() {
-  const { bugfixTypes, branchRules } = await chrome.storage.sync.get(['bugfixTypes', 'branchRules']);
-  if (typeof bugfixTypes !== 'string') return;
-  if (branchRules === undefined) {
-    const lines = bugfixTypes.split(',').map((t) => t.trim()).filter(Boolean).map((t) => `${t} = bugfix`);
-    await chrome.storage.sync.set({ branchRules: lines.join('\n') });
+  const stored = await chrome.storage.sync.get(null);
+  if (typeof stored.bugfixTypes === 'string') {
+    if (stored.branchRules === undefined) {
+      const lines = stored.bugfixTypes.split(',').map((t) => t.trim()).filter(Boolean).map((t) => `${t} = bugfix`);
+      await chrome.storage.sync.set({ branchRules: lines.join('\n') });
+    }
+    await chrome.storage.sync.remove('bugfixTypes');
   }
-  await chrome.storage.sync.remove('bugfixTypes');
+  if (LEGACY_FORMAT_KEYS.some((name) => name in stored)) {
+    if (!Array.isArray(stored.formats)) await chrome.storage.sync.set({ formats: formatsFromLegacy(stored) });
+    await chrome.storage.sync.remove(LEGACY_FORMAT_KEYS);
+  }
 }
 
 // ---------- 6. Address bar keyword "j" ----------
@@ -370,9 +534,12 @@ async function openPullRequest(tab) {
 
 // ---------- The action menu ----------
 
-/** Shows the menu over the page. Where the page can't be scripted, opens it as a small window. */
-async function openMenu(tab, level = 'root') {
-  const query = (mode) => new URLSearchParams({ tab: String(tab.id), mode, level }).toString();
+/**
+ * Shows the menu over the page. Where the page can't be scripted, opens it as a small window.
+ * level is the screen it opens on; format, for the column picker, the format to copy in.
+ */
+async function openMenu(tab, level = 'root', format = '') {
+  const query = (mode) => new URLSearchParams({ tab: String(tab.id), mode, level, format }).toString();
   const result = await runInTab(tab.id, mountMenu, [chrome.runtime.getURL(`menu.html?${query('overlay')}`)]);
   if (result) return;
 
@@ -399,7 +566,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
-async function handleMenuMessage({ type, tabId, action, args = {}, query }) {
+async function handleMenuMessage({ type, tabId, action, args = {}, query, op }) {
+  if (type === 'menu:news') {
+    const { news } = await chrome.storage.local.get('news');
+    if (news) await chrome.storage.local.set({ news: nextNewsState(news, op) });
+    return { ok: true };
+  }
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (type === 'menu:context') {
     await rememberSite(tab);
@@ -408,6 +580,7 @@ async function handleMenuMessage({ type, tabId, action, args = {}, query }) {
   if (!tab) return { ok: false, error: 'The tab was closed.' };
   if (type === 'menu:branches') return branchChoices(tab);
   if (type === 'menu:prs') return pullRequests(tab);
+  if (type === 'menu:columns') return boardColumns(tab);
   if (type === 'menu:picker') return { ok: true, items: await findTickets(query, tab) };
   if (type === 'menu:run') {
     await runMenuAction(tab, action, args);
@@ -418,11 +591,10 @@ async function handleMenuMessage({ type, tabId, action, args = {}, query }) {
 
 async function runMenuAction(tab, action, args) {
   switch (action) {
-    case 'copy-link': return copyTicket(tab, 'link');
-    case 'copy-markdown': return copyTicket(tab, 'markdown');
-    case 'copy-url': return copyTicket(tab, 'url');
+    case 'copy-format': return copyTicket(tab, args.id);
     case 'copy-branch': return copyBranch(tab, args);
-    case 'copy-list': return copyList(tab, args.format === 'markdown' ? 'markdown' : 'list');
+    case 'copy-list': return copyList(tab, args.id);
+    case 'copy-board': return copyBoard(tab, args.id, Number.isInteger(args.column) ? args.column : -1);
     case 'open-url': return openUrl(args.url, tab);
     case 'open-urls': return openUrls(args.urls, tab);
     case 'open-keys': return openKeys(keysInText((args.keys ?? []).join(' ')), tab);
@@ -439,30 +611,38 @@ async function menuContext(tab) {
   const origin = originOf(url);
   const key = origin ? extractKey(url) : null;
   const search = origin ? extractSearch(url) : null;
+  const board = origin ? extractBoard(url) : null;
+  const fields = key ? await resolveFields(tab.id, origin, settings.formats) : { ids: {}, missing: [] };
   const [ticket, selection] = await Promise.all([
-    key ? runInTab(tab.id, readTicket, [key, origin, true]) : null,
+    key ? runInTab(tab.id, readTicket, [key, origin, true, Object.values(fields.ids)]) : null,
     tab ? runInTab(tab.id, readSelection, []) : '',
   ]);
 
-  let previews = null;
-  if (key) {
-    const values = ticketValues({ ...ticket, key }, origin);
-    previews = {
-      summary: ticket?.summary ?? '',
-      type: ticket?.type ?? '',
-      link: buildClipboard('link', values, settings).preview,
-      markdown: buildClipboard('markdown', values, settings).text,
-      url: buildClipboard('url', values, settings).text,
-      branch: branchName(branchPrefix(ticket?.type, settings), key, ticket?.summary,
-        { template: settings.branchTemplate, type: ticket?.type }),
-    };
-  }
+  const values = key ? ticketValues(withFields({ ...ticket, key }, fields), origin) : null;
+  const { news } = await chrome.storage.local.get('news');
   return {
     ok: true,
+    news: pendingNews(news),
     host: origin ? new URL(origin).host : '',
     key,
-    ticket: previews,
+    ticket: key ? {
+      summary: ticket?.summary ?? '',
+      type: ticket?.type ?? '',
+      branch: branchName(branchPrefix(ticket?.type, settings), key, ticket?.summary,
+        { template: settings.branchTemplate, type: ticket?.type }),
+    } : null,
+    // The command a format's shortcut runs, and its copy of this ticket for the menu to show.
+    formats: settings.formats.map((f, i) => ({
+      id: f.id,
+      name: f.name,
+      kind: f.kind,
+      list: f.list,
+      template: f.template,
+      command: FORMAT_COMMANDS[i] ?? null,
+      preview: values ? buildFormatClipboard(f, values).preview : '',
+    })),
     search: search ? (search.jql ?? `Saved filter ${search.filterId}`) : null,
+    board: board ? { id: board.boardId } : null,
     selectionKeys: keysInText(selection ?? ''),
   };
 }
@@ -470,7 +650,7 @@ async function menuContext(tab) {
 // ---------- Shared plumbing ----------
 
 async function loadSettings() {
-  return { ...DEFAULT_SETTINGS, ...await chrome.storage.sync.get(DEFAULT_SETTINGS) };
+  return settingsFrom(await chrome.storage.sync.get(null));
 }
 
 async function activeTab() {

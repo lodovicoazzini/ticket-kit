@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Renders the Chrome Web Store images into store/images/ with headless Chrome:
-#   screenshot-1..5.png  1280x800, the real menu files over a stand-in ticket page (made-up tickets)
+#   screenshot-1..5.png  1280x800, the real menu files over a stand-in ticket or board page (made-up tickets)
 #   promo-small.png      440x280 small promo tile
 # Needs Google Chrome and python3. Run after UI changes: npm run screenshots
 set -euo pipefail
@@ -30,7 +30,7 @@ shoot() { # url out width height
 }
 
 n=1
-for scene in menu filter branch pr copied; do
+for scene in menu board branch pr copied; do
   shoot "http://127.0.0.1:$PORT/store/shots/shot.html?scene=$scene" "$OUT/screenshot-$n.png" 1280 800
   n=$((n + 1))
 done

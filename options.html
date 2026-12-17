@@ -19,48 +19,20 @@
 
   <section class="card" aria-labelledby="ph-h">
     <h2 id="ph-h">Placeholders</h2>
-    <p class="help">Click one to insert it into the field you edited last. Values are from a sample ticket.</p>
+    <p class="help">Click one to insert it into the field you edited last. Values are from a sample ticket. To keep only the first characters of a value, add a colon and a number: <code>{summary:30}</code> copies at most 30 characters. To use one value, else another, separate them with <code>|</code>, and put text in quotes as a last choice: <code>{assignee|Developer|"nobody yet"}</code>.</p>
     <div class="placeholders" id="placeholders"></div>
+    <h3 class="sub-h">Any other Jira field</h3>
+    <p class="help">Write its name as Jira shows it, its name as JQL shows it, or its ID, in braces, like <code>{Developer}</code>, <code>{Developer[User Picker (single user)]}</code> or <code>{customfield_10050}</code>. Case doesn't matter. Jira translates the names of standard fields, so for those use the IDs below, which work in every Jira language. People show their name, lists are joined with commas, and rich-text fields like Description are left out. When a field is empty, the separator or brackets next to it go too.</p>
+    <div class="placeholders" id="field-placeholders"></div>
   </section>
 
-  <section class="card" aria-labelledby="default-h">
-    <h2 id="default-h">Default copy</h2>
-    <p class="help">What <span id="shortcut-inline">the shortcut</span> and a click on the toolbar icon copy.</p>
-
-    <div class="field">
-      <label for="linkText">Link text</label>
-      <input type="text" id="linkText" spellcheck="false" autocomplete="off">
-      <p class="help">Rich editors like Teams, Outlook and Confluence show this text, and all of it links to the ticket. To make only part of it clickable, write that part as <code>[text]({url})</code>. For example, <code>[{key}]({url}) - {summary}</code> links only the key.</p>
-      <p class="msg" id="linkText-msg"></p>
-      <div class="out out-rich" id="linkText-out"></div>
-    </div>
-
-    <div class="field">
-      <label for="plainText">Plain-text version</label>
-      <input type="text" id="plainText" spellcheck="false" autocomplete="off">
-      <p class="help">Pasted where only plain text is accepted, such as a commit dialog or a terminal.</p>
-      <p class="msg" id="plainText-msg"></p>
-      <div class="out" id="plainText-out"></div>
-    </div>
-  </section>
-
-  <section class="card" aria-labelledby="extra-h">
-    <h2 id="extra-h">Extra formats</h2>
-    <p class="help">Right-click the toolbar icon to copy in one of these. Both copy plain text only.</p>
-
-    <div class="field">
-      <label for="markdown">Copy as Markdown</label>
-      <input type="text" id="markdown" spellcheck="false" autocomplete="off">
-      <p class="help">Brackets in the values are escaped, the URL is left as is.</p>
-      <p class="msg" id="markdown-msg"></p>
-      <div class="out" id="markdown-out"></div>
-    </div>
-
-    <div class="field">
-      <label for="url">Copy URL</label>
-      <input type="text" id="url" spellcheck="false" autocomplete="off">
-      <p class="msg" id="url-msg"></p>
-      <div class="out" id="url-out"></div>
+  <section class="card" aria-labelledby="formats-h">
+    <h2 id="formats-h">Copy formats</h2>
+    <p class="help">Each format copies the open ticket. On a search or a board it copies every ticket as a list. The first format is what <span id="shortcut-inline">the shortcut</span> and a click on the toolbar icon copy. Formats 1 to 5 each have a shortcut; the others are in the Copy as… menu and on the toolbar icon's right-click menu.</p>
+    <div class="formats" id="formats"></div>
+    <div class="row">
+      <button type="button" class="btn" id="add-format">Add format</button>
+      <span class="help" id="add-format-msg"></span>
     </div>
   </section>
 
@@ -71,7 +43,7 @@
       <label for="branchTemplate">Branch name</label>
       <input type="text" id="branchTemplate" spellcheck="false" autocomplete="off">
       <div class="placeholders" id="branch-placeholders"></div>
-      <p class="help">The summary becomes lowercase words joined by dashes, up to 40 characters. When the prefix or the summary is empty, the <code>/</code>, <code>-</code> or <code>_</code> next to it goes too. Characters git refuses become dashes.</p>
+      <p class="help">The summary becomes lowercase words joined by dashes, cut at the last whole word within 40 characters. Set another limit with a number, like <code>{summary:20}</code>. When the prefix or the summary is empty, the <code>/</code>, <code>-</code> or <code>_</code> next to it goes too. Characters git refuses become dashes.</p>
       <p class="msg" id="branchTemplate-msg"></p>
     </div>
     <div class="field">
@@ -116,7 +88,7 @@
     <div class="row">
       <button type="button" class="btn" id="change-shortcut">Change shortcuts</button>
     </div>
-    <p class="help">The browser manages extension shortcuts on its own page. In Dia, set each one's scope to Global there, and pick combinations no other app uses.</p>
+    <p class="help">The browser manages extension shortcuts on its own page. It lets an extension preset only four, so Copy as… and formats 2 to 5 start without one; Alt+Shift+2 to Alt+Shift+5 are free for formats 2 to 5. In Dia, set each one's scope to Global there, and pick combinations no other app uses.</p>
   </section>
 
   <footer class="foot">

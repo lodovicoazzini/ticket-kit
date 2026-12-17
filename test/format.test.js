@@ -1,11 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DEFAULT_SETTINGS, buildClipboard, buildListClipboard, extractKey, fillTemplate, linkParts, ticketValues,
+  DEFAULT_FORMATS, buildFormatClipboard, buildFormatListClipboard, extractKey, fillTemplate, linkParts, ticketValues,
   unknownPlaceholders,
 } from '../lib/format.js';
 
 const ORIGIN = 'https://your-team.atlassian.net';
+const [LINK, MARKDOWN, URL_FORMAT] = DEFAULT_FORMATS;
+
+// The 1.4 call shape, kept so these tests read as before: a format by its old name, with optional templates.
+function buildClipboard(formatId, values, templates = {}) {
+  const format = {
+    link: { ...LINK, template: templates.linkText ?? LINK.template, plain: templates.plainText ?? LINK.plain },
+    markdown: MARKDOWN,
+    url: URL_FORMAT,
+  }[formatId];
+  return buildFormatClipboard(format, values);
+}
 
 test('extractKey finds the key in every Jira URL shape seen on the site', () => {
   const cases = {
@@ -39,7 +50,7 @@ test('default copy is an escaped HTML link plus "KEY - Summary" as plain text', 
     key: 'PAY-9678',
     summary: 'Refund export cannot be retried: v1 PATCH answers 500 and the desktop save fails with "the new order is not a Refund"',
   }, ORIGIN);
-  const clip = buildClipboard('link', values, DEFAULT_SETTINGS);
+  const clip = buildClipboard('link', values);
   assert.equal(clip.html,
     '<a href="https://your-team.atlassian.net/browse/PAY-9678">PAY-9678 - Refund export cannot be retried: '
     + 'v1 PATCH answers 500 and the desktop save fails with &quot;the new order is not a Refund&quot;</a>');
@@ -79,7 +90,7 @@ test('a missing summary drops the dangling separator', () => {
 
 test('empty templates fall back to the key or the URL', () => {
   const values = ticketValues({ key: 'PAY-2', summary: 'Two' }, ORIGIN);
-  const clip = buildClipboard('link', values, { ...DEFAULT_SETTINGS, linkText: '  ', plainText: '' });
+  const clip = buildClipboard('link', values, { linkText: '  ', plainText: '' });
   assert.equal(clip.html, '<a href="https://your-team.atlassian.net/browse/PAY-2">PAY-2</a>');
   assert.equal(clip.text, 'https://your-team.atlassian.net/browse/PAY-2');
 });
@@ -93,7 +104,7 @@ test('custom templates can use type, status and project; unknown placeholders st
 
 test('[text](url) in the link text makes only that part clickable', () => {
   const values = ticketValues({ key: 'PAY-9678', summary: 'Refund <export> & retry', status: 'Done' }, ORIGIN);
-  const link = (linkText) => buildClipboard('link', values, { ...DEFAULT_SETTINGS, linkText });
+  const link = (linkText) => buildClipboard('link', values, { linkText });
   const href = `${ORIGIN}/browse/PAY-9678`;
 
   const keyOnly = link('[{key}]({url}) - {summary}');
@@ -109,7 +120,7 @@ test('[text](url) in the link text makes only that part clickable', () => {
 
 test('square brackets without (url) stay characters, and the whole text stays the link', () => {
   const values = ticketValues({ key: 'PAY-1', summary: 'One' }, ORIGIN);
-  assert.equal(buildClipboard('link', values, { ...DEFAULT_SETTINGS, linkText: '[{key}] {summary}' }).html,
+  assert.equal(buildClipboard('link', values, { linkText: '[{key}] {summary}' }).html,
     `<a href="${ORIGIN}/browse/PAY-1">[PAY-1] One</a>`);
   assert.deepEqual(linkParts('{key} - {summary}'), [{ text: '{key} - {summary}', url: '{url}' }]);
   assert.deepEqual(linkParts('[{key}]({url}) - {summary}'), [{ text: '{key}', url: '{url}' }, { text: ' - {summary}' }]);
@@ -119,19 +130,19 @@ test('brackets in a summary never make a link', () => {
   const values = ticketValues({ key: 'PAY-1', summary: '[docs](https://evil.example) broken' }, ORIGIN);
   assert.equal(buildClipboard('link', values).html,
     `<a href="${ORIGIN}/browse/PAY-1">PAY-1 - [docs](https://evil.example) broken</a>`);
-  assert.equal(buildClipboard('link', values, { ...DEFAULT_SETTINGS, linkText: '[{key}]({url}) {summary}' }).html,
+  assert.equal(buildClipboard('link', values, { linkText: '[{key}]({url}) {summary}' }).html,
     `<a href="${ORIGIN}/browse/PAY-1">PAY-1</a> [docs](https://evil.example) broken`);
 });
 
 test('a link part without an https address is plain text; with no link left, all of it links to the ticket', () => {
   const values = ticketValues({ key: 'PAY-1', summary: 'One' }, ORIGIN);
-  assert.equal(buildClipboard('link', values, { ...DEFAULT_SETTINGS, linkText: '[{key}](ftp://files) {summary}' }).html,
+  assert.equal(buildClipboard('link', values, { linkText: '[{key}](ftp://files) {summary}' }).html,
     `<a href="${ORIGIN}/browse/PAY-1">PAY-1 One</a>`);
 });
 
 test('a missing summary leaves no dangling separator or empty link in partial links', () => {
   const values = ticketValues({ key: 'PAY-1', status: 'Done' }, ORIGIN);
-  const html = (linkText) => buildClipboard('link', values, { ...DEFAULT_SETTINGS, linkText }).html;
+  const html = (linkText) => buildClipboard('link', values, { linkText }).html;
   const a = `<a href="${ORIGIN}/browse/PAY-1">PAY-1</a>`;
   assert.equal(html('[{key}]({url}) - {summary}'), a);
   assert.equal(html('{key} - [{summary}]({url})'), a);
@@ -140,7 +151,7 @@ test('a missing summary leaves no dangling separator or empty link in partial li
 
 test('a copied list follows the link text template', () => {
   const issues = [{ key: 'PAY-1', summary: 'One' }, { key: 'PAY-2', summary: 'Two' }];
-  const list = buildListClipboard('list', issues, ORIGIN, { ...DEFAULT_SETTINGS, linkText: '[{key}]({url}) - {summary}' });
+  const list = buildFormatListClipboard({ ...LINK, template: '[{key}]({url}) - {summary}' }, issues, ORIGIN);
   assert.equal(list.html, `<ul><li><a href="${ORIGIN}/browse/PAY-1">PAY-1</a> - One</li>`
     + `<li><a href="${ORIGIN}/browse/PAY-2">PAY-2</a> - Two</li></ul>`);
 });

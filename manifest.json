@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Ticket Kit",
-  "version": "1.4.0",
-  "description": "Copy Jira tickets to the clipboard as links, copy branch names and search results, and open tickets and pull requests.",
+  "version": "1.6.0",
+  "description": "Copy Jira tickets, searches and board columns in your own formats, copy branch names, and open tickets and pull requests.",
   "minimum_chrome_version": "116",
   "homepage_url": "https://github.com/lodovicoazzini/ticket-kit",
   "permissions": ["activeTab", "scripting", "contextMenus", "offscreen", "clipboardWrite", "storage"],
@@ -26,7 +26,7 @@
     },
     "copy-link": {
       "suggested_key": { "default": "Alt+Shift+J" },
-      "description": "Copy the open Jira ticket as a link"
+      "description": "Copy in format 1 (Link by default)"
     },
     "copy-branch": {
       "suggested_key": { "default": "Alt+Shift+B" },
@@ -36,8 +36,15 @@
       "suggested_key": { "default": "Alt+Shift+P" },
       "description": "Open the ticket's pull request"
     },
+    "copy-as": {
+      "description": "Copy as… (pick a format)"
+    },
+    "copy-format-2": { "description": "Copy in format 2" },
+    "copy-format-3": { "description": "Copy in format 3" },
+    "copy-format-4": { "description": "Copy in format 4" },
+    "copy-format-5": { "description": "Copy in format 5" },
     "copy-list": {
-      "description": "Copy the search results as a list"
+      "description": "Copy the search results, or a board column, in format 1"
     }
   },
   "omnibox": { "keyword": "j" },

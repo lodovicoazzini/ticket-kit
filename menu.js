@@ -20,19 +20,30 @@ const ICON = {
   search: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>',
   tabs: '<rect x="3" y="7" width="13" height="13" rx="2"/><path d="M8 4h11a2 2 0 0 1 2 2v11"/>',
   gear: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/>',
+  text: '<path d="M5 6h14M5 12h14M5 18h9"/>',
+  col: '<rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="11" rx="1"/><rect x="17" y="4" width="4" height="7" rx="1"/>',
+  board: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/>',
 };
+const LIST_STYLE = { bullets: 'as a bulleted list', lines: 'one per line', comma: 'comma-separated' };
 
 let ctx = null;           // from the service worker: key, ticket previews, search, selection keys
 let shortcuts = {};       // command name -> shortcut text
-let level = 'root';       // 'root' | 'branch' | 'pr'
+let level = 'root';       // 'root' | 'branch' | 'pr' | 'formats' | 'columns'
+let trail = [];           // the levels Escape goes back to
+let startLevel = 'root';  // a shortcut can open the menu on a level; Escape there closes it if it's a picker
+let levelFormat = '';     // columns: the id of the format to copy in
 let active = 0;
 let moved = false;        // the user moved the selection since the list last changed
 let flat = [];
 let branches = null;
 let prs = null;
+let columns = null;
 let picker = { query: '', items: [], loading: false };
 let pickerTimer;
 let busy = false;
+let newsSeen = false;     // the note was counted as shown for this opening of the menu
+let newsClosed = false;
 
 const send = (type, data = {}) => chrome.runtime.sendMessage({ type, tabId, ...data });
 
@@ -49,7 +60,10 @@ async function init() {
   ctx = context;
   shortcuts = Object.fromEntries(commands.map((c) => [c.name, c.shortcut]));
   const start = params.get('level');
-  if (start === 'pr' || start === 'branch') enterLevel(start);
+  if (['pr', 'branch', 'formats', 'columns'].includes(start)) {
+    startLevel = start;
+    enterLevel(start, params.get('format') ?? '', false);
+  }
   else render();
 }
 
@@ -105,6 +119,7 @@ function rootModel(q) {
   }
   if (ctx.ticket) groups.push({ title: `Ticket ${ctx.key}`, items: filter(ticketItems()) });
   if (ctx.search) groups.push({ title: 'This search', items: filter(searchItems()) });
+  if (ctx.board) groups.push({ title: 'This board', items: filter(boardItems()) });
 
   if (!key && query.length >= 2) {
     const items = picker.query === query
@@ -117,23 +132,95 @@ function rootModel(q) {
   return groups;
 }
 
+function formatIcon(f) {
+  if (f.kind === 'rich') return 'link';
+  if (f.kind === 'markdown') return 'md';
+  const template = f.template.trim();
+  return template === '{url}' ? 'url' : template === '{key}' ? 'key' : 'text';
+}
+
+function listSub(f) {
+  return `Up to 100 tickets, ${LIST_STYLE[f.list] ?? 'one per line'}`;
+}
+
 function ticketItems() {
   const t = ctx.ticket;
   return [
-    { icon: 'link', title: 'Copy link', sub: t.link, kbd: shortcuts['copy-link'], keys: 'copy link rich html', run: () => run('copy-link') },
-    { icon: 'md', title: 'Copy as Markdown', sub: t.markdown, subMono: true, keys: 'copy markdown md', run: () => run('copy-markdown') },
-    { icon: 'url', title: 'Copy URL', sub: t.url, subMono: true, keys: 'copy url address', run: () => run('copy-url') },
+    ...ctx.formats.map((f) => ({
+      icon: formatIcon(f), title: `Copy as ${f.name}`, sub: f.preview, subMono: f.kind !== 'rich',
+      kbd: f.command ? shortcuts[f.command] : undefined, keys: `copy ${f.kind} ${f.template}`,
+      run: () => run('copy-format', { id: f.id }),
+    })),
     { icon: 'branch', title: 'Copy branch name', sub: t.branch, subMono: true, kbd: shortcuts['copy-branch'], keys: 'copy branch git switch checkout', submenu: 'branch' },
     { icon: 'pr', title: 'Open pull request', sub: 'Pull requests linked in Jira', kbd: shortcuts['open-pr'], keys: 'open pull request pr bitbucket review', submenu: 'pr' },
   ];
 }
 
 function searchItems() {
+  return ctx.formats.map((f, i) => ({
+    icon: i === 0 ? 'list' : formatIcon(f), title: `Copy results as ${f.name}`, sub: listSub(f),
+    kbd: i === 0 ? shortcuts['copy-list'] : undefined, keys: `copy results list search all tickets ${f.kind}`,
+    run: () => run('copy-list', { id: f.id }),
+  }));
+}
+
+function boardItems() {
+  return ctx.formats.map((f, i) => ({
+    icon: i === 0 ? 'board' : formatIcon(f), title: `Copy tickets as ${f.name}…`, sub: `Pick a column, then copy it ${LIST_STYLE[f.list] ?? ''}`,
+    kbd: i === 0 ? shortcuts['copy-list'] : undefined, keys: `copy board column list tickets ${f.kind}`,
+    submenu: 'columns', format: f.id,
+  }));
+}
+
+/** What the Copy as… picker copies: the ticket, else the search, else a board column. */
+function pickerTarget() {
+  if (ctx.ticket) return 'ticket';
+  if (ctx.search) return 'search';
+  if (ctx.board) return 'board';
+  return null;
+}
+
+function formatsModel(q) {
+  if (!ctx) return [{ title: '', items: [], note: 'Loading…' }];
+  if (!ctx.ok) return [{ title: '', items: [], note: ctx.error ?? 'Could not read this tab.', err: true }];
+  const target = pickerTarget();
+  if (!target) return [{ title: '', items: [], note: 'No Jira ticket, search or board in this tab.' }];
+  const toks = tokens(q);
+  const items = ctx.formats.map((f, i) => ({
+    icon: formatIcon(f), title: f.name, hl: true, fmtIndex: i, kbd: i < 9 ? String(i + 1) : undefined,
+    sub: target === 'ticket' ? f.preview : target === 'search' ? listSub(f) : `Pick a column, then copy it ${LIST_STYLE[f.list] ?? ''}`,
+    subMono: target === 'ticket' && f.kind !== 'rich',
+    ...(target === 'board' ? { submenu: 'columns', format: f.id }
+      : { run: () => run(target === 'ticket' ? 'copy-format' : 'copy-list', { id: f.id }) }),
+  })).filter((it) => !toks.length || matches(it.title, toks));
+  const title = { ticket: `Ticket ${ctx.key}`, search: 'This search', board: 'This board' }[target];
   return [
-    { icon: 'list', title: 'Copy results as a list', sub: 'Up to 100 tickets as rich links, one per line', kbd: shortcuts['copy-list'],
-      keys: 'copy results list search all tickets', run: () => run('copy-list', { format: 'list' }) },
-    { icon: 'md', title: 'Copy results as Markdown', sub: '- [KEY - Summary](url), one per line', subMono: true,
-      keys: 'copy results list markdown md', run: () => run('copy-list', { format: 'markdown' }) },
+    { title, items },
+    { title: 'General', items: [{ icon: 'gear', title: 'Edit formats…', sub: 'Opens Options', run: () => run('options') }] },
+  ];
+}
+
+function columnsModel(q) {
+  if (!columns) return [{ title: '', items: [], note: 'Reading the board from Jira…' }];
+  if (!columns.ok) return [{ title: '', items: [], note: columns.error, err: true }];
+  const toks = tokens(q);
+  const keys = (c) => (c.total > c.keys.length ? `${c.keys.join(', ')} and ${c.total - c.keys.length} more` : c.keys.join(', '));
+  const items = columns.columns.map((c, i) => ({
+    icon: 'col', title: c.name, hl: true, sub: c.total ? keys(c) : 'Empty', count: String(c.total),
+    run: () => run('copy-board', { id: levelFormat, column: i }),
+  })).filter((it) => !toks.length || matches(it.title, toks));
+  const total = columns.columns.reduce((n, c) => n + c.total, 0);
+  const all = !toks.length || matches('all columns', toks) ? [{
+    icon: 'board', title: 'All columns', sub: total > 100 ? `The first 100 of ${total} tickets, in board order` : `${total} tickets, in board order`,
+    count: String(total), run: () => run('copy-board', { id: levelFormat, column: -1 }),
+  }] : [];
+  const notes = [
+    columns.applied.length ? `Filtered by ${columns.applied.join(', ')}.` : '',
+    columns.ignored.length ? `Not filtered by ${columns.ignored.join(', ')}: the copy has more tickets than the board shows.` : '',
+  ].filter(Boolean).join(' ');
+  return [
+    { title: 'Column', items, note: notes || null },
+    { title: '', items: all },
   ];
 }
 
@@ -144,7 +231,7 @@ function generalItems(query) {
     items.push({ icon: 'open', title: 'Open a ticket…', sub: 'Type its key, like ABC-123', keys: 'open go ticket key',
       run: () => { $('q').value = project; onInput(); focusInput(); } });
   }
-  items.push({ icon: 'gear', title: 'Options', sub: 'Link templates, branch prefixes, Jira site', keys: 'options settings',
+  items.push({ icon: 'gear', title: 'Options', sub: 'Copy formats, branch prefixes, Jira site', keys: 'options settings',
     run: () => run('options') });
   return items;
 }
@@ -245,7 +332,8 @@ function svg(name) {
 
 function render() {
   const q = $('q').value;
-  const groups = level === 'branch' ? branchModel(q) : level === 'pr' ? prModel(q) : rootModel(q);
+  const groups = level === 'branch' ? branchModel(q) : level === 'pr' ? prModel(q) : level === 'formats' ? formatsModel(q)
+    : level === 'columns' ? columnsModel(q) : rootModel(q);
   const toks = level === 'root' && EXACT_KEY.test(q.trim()) ? [] : tokens(q);
   const list = $('list');
   list.textContent = '';
@@ -312,6 +400,12 @@ function itemElement(item, idx, toks) {
     pill.textContent = item.pill[1];
     right.append(pill);
   }
+  if (item.count) {
+    const count = document.createElement('span');
+    count.className = 'count';
+    count.textContent = item.count;
+    right.append(count);
+  }
   if (item.kbd) {
     const kbd = document.createElement('kbd');
     kbd.textContent = item.kbd;
@@ -332,11 +426,14 @@ function itemElement(item, idx, toks) {
 
 function renderChrome() {
   const crumb = $('crumb');
+  const formatName = ctx?.formats?.find((f) => f.id === levelFormat)?.name ?? '';
   crumb.hidden = level === 'root';
-  crumb.textContent = level === 'branch' ? 'Copy branch name' : level === 'pr' ? 'Open pull request' : '';
-  $('q').placeholder = level === 'branch' ? 'Filter branches'
-    : level === 'pr' ? 'Filter pull requests'
-      : 'Type an action, a ticket key, or words to search Jira';
+  crumb.textContent = {
+    branch: 'Copy branch name', pr: 'Open pull request', formats: 'Copy as', columns: `Copy as ${formatName}`,
+  }[level] ?? '';
+  $('q').placeholder = {
+    branch: 'Filter branches', pr: 'Filter pull requests', formats: 'Filter formats', columns: 'Filter columns',
+  }[level] ?? 'Type an action, a ticket key, or words to search Jira';
 
   const box = $('ctx');
   box.textContent = '';
@@ -353,23 +450,35 @@ function renderChrome() {
   } else if (level === 'pr') {
     chip.textContent = ctx.key;
     txt.textContent = 'Pull requests from Jira\'s Development panel';
+  } else if (level === 'columns') {
+    chip.textContent = 'Board';
+    txt.textContent = columns?.ok
+      ? [columns.name, columns.sprint, columns.applied.length ? `filtered by ${columns.applied.join(', ')}` : ''].filter(Boolean).join(' · ')
+      : 'Reading the board…';
   } else if (ctx.ticket) {
     chip.textContent = ctx.key;
     txt.textContent = ctx.ticket.summary || 'Summary not available';
   } else if (ctx.search) {
     chip.textContent = 'Search';
     txt.textContent = ctx.search;
+  } else if (ctx.board) {
+    chip.textContent = 'Board';
+    txt.textContent = 'Copy a column in any format';
   } else {
     chip.textContent = ctx.host || 'This tab';
     txt.textContent = 'No Jira ticket in this tab';
   }
   box.append(chip, txt);
+  renderNews();
 
-  const hints = level === 'root'
-    ? [['↑↓', 'move'], ['↵', 'run'], ['→', 'more choices'], ['esc', 'close']]
-    : level === 'branch'
-      ? [['↵', 'copy name'], ['⌥↵', 'copy git command'], ['esc', 'back']]
-      : [['↵', 'open in a new tab'], ['⇧↵', 'open all shown'], ['esc', 'back']];
+  const esc = ['esc', canGoBack() ? 'back' : 'close'];
+  const hints = {
+    root: [['↑↓', 'move'], ['↵', 'run'], ['→', 'more choices'], esc],
+    branch: [['↵', 'copy name'], ['⌥↵', 'copy git command'], esc],
+    pr: [['↵', 'open in a new tab'], ['⇧↵', 'open all shown'], esc],
+    formats: [['↑↓', 'move'], ['↵', ctx?.ok && pickerTarget() === 'board' ? 'pick a column' : 'copy'], ['1–9', 'pick that format'], esc],
+    columns: [['↑↓', 'move'], ['↵', 'copy'], esc],
+  }[level];
   const foot = $('foot');
   foot.textContent = '';
   for (const [key, label] of hints) {
@@ -378,6 +487,56 @@ function renderChrome() {
     kbd.textContent = key;
     span.append(kbd, label);
     foot.append(span);
+  }
+}
+
+/** The What's new strip: only on the main list, after an update, until closed or shown five times. */
+function renderNews() {
+  const box = $('news');
+  const news = ctx?.ok ? ctx.news : null;
+  box.hidden = !news || newsClosed || level !== 'root';
+  if (box.hidden || box.childElementCount) return;
+
+  const pill = document.createElement('span');
+  pill.className = 'news-pill';
+  pill.textContent = `New in ${news.version}`;
+  const text = document.createElement('span');
+  text.className = 'news-text';
+  news.text.split('`').forEach((part, i) => {
+    if (i % 2) {
+      const code = document.createElement('code');
+      code.textContent = part;
+      text.append(code);
+    } else {
+      text.append(part);
+    }
+  });
+  const link = document.createElement('button');
+  link.type = 'button';
+  link.className = 'news-link';
+  link.textContent = news.link;
+  link.addEventListener('click', () => {
+    send('menu:news', { op: 'dismiss' }).catch(() => {});
+    run('options');
+  });
+  text.append(' ', link);
+  const dismiss = document.createElement('button');
+  dismiss.type = 'button';
+  dismiss.className = 'news-close';
+  dismiss.setAttribute('aria-label', "Hide what's new");
+  dismiss.title = "Hide what's new";
+  dismiss.textContent = '×';
+  dismiss.addEventListener('click', () => {
+    newsClosed = true;
+    send('menu:news', { op: 'dismiss' }).catch(() => {});
+    renderNews();
+    focusInput();
+  });
+  box.append(pill, text, dismiss);
+
+  if (!newsSeen) {
+    newsSeen = true;
+    send('menu:news', { op: 'seen' }).catch(() => {});
   }
 }
 
@@ -399,12 +558,15 @@ function markActive(scroll) {
 function activate(opts) {
   const item = flat[active];
   if (!item) return;
-  if (item.submenu) enterLevel(item.submenu);
+  if (item.submenu) enterLevel(item.submenu, item.format);
   else item.run(opts);
 }
 
-function enterLevel(next) {
+/** Opens a level. push: false for the level the menu opens on, and when going back. */
+function enterLevel(next, format = '', push = true) {
+  if (push) trail.push({ level, format: levelFormat });
   level = next;
+  if (next === 'columns') levelFormat = format;
   active = 0;
   moved = false;
   $('q').value = '';
@@ -419,6 +581,25 @@ function enterLevel(next) {
     send('menu:prs').then((r) => { prs = r; if (level === 'pr') render(); },
       (err) => { prs = { ok: false, error: err.message }; render(); });
   }
+  if (next === 'columns' && !columns) {
+    send('menu:columns').then((r) => { columns = r; if (level === 'columns') render(); },
+      (err) => { columns = { ok: false, error: err.message }; render(); });
+  }
+}
+
+/**
+ * Where Escape and Backspace lead: the previous level, else the root. The Copy as… picker and the
+ * column picker, when a shortcut opened the menu on them, have nothing behind them.
+ */
+function canGoBack() {
+  return trail.length > 0 || (level !== 'root' && !(level === startLevel && ['formats', 'columns'].includes(level)));
+}
+
+function goBack() {
+  if (!canGoBack()) return false;
+  const prev = trail.pop() ?? { level: 'root', format: '' };
+  enterLevel(prev.level, prev.format, false);
+  return true;
 }
 
 function onInput() {
@@ -442,6 +623,8 @@ function wireEvents() {
   $('q').addEventListener('input', onInput);
   // On the whole document, so Escape and the arrows work even after a click leaves the search box.
   document.addEventListener('keydown', (e) => {
+    // Enter or Space on the note's buttons presses them; it doesn't run the selected action.
+    if (e.target.closest?.('#news') && (e.key === 'Enter' || e.key === ' ')) return;
     if (e.target !== $('q') && e.key.length === 1 && !e.metaKey && !e.ctrlKey) focusInput();
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -449,6 +632,10 @@ function wireEvents() {
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       if (flat.length) { active = (active - 1 + flat.length) % flat.length; moved = true; markActive(true); }
+    } else if (level === 'formats' && /^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      const idx = flat.findIndex((item) => item.fmtIndex === Number(e.key) - 1);
+      if (idx >= 0) { active = idx; activate({}); }
     } else if (e.key === 'Enter' && e.shiftKey && level === 'pr') {
       e.preventDefault();
       flat.find((item) => item.openAll)?.run();
@@ -457,21 +644,20 @@ function wireEvents() {
       activate({ alt: e.altKey });
     } else if ((e.key === 'ArrowRight' || e.key === 'Tab') && flat[active]?.submenu) {
       e.preventDefault();
-      enterLevel(flat[active].submenu);
+      enterLevel(flat[active].submenu, flat[active].format);
     } else if (e.key === 'Escape') {
       e.preventDefault();
-      if (level !== 'root') enterLevel('root');
-      else close();
+      if (!goBack()) close();
     } else if (e.key === 'Backspace' && !$('q').value && level !== 'root') {
       e.preventDefault();
-      enterLevel('root');
+      goBack();
     }
   });
   // The page focuses the frame once it loads. Pass that focus on to the search box.
   window.addEventListener('focus', () => {
     if (document.activeElement !== $('q')) $('q').focus({ preventScroll: true });
   });
-  $('crumb').addEventListener('click', () => enterLevel('root'));
+  $('crumb').addEventListener('click', () => goBack());
   $('scrim').addEventListener('click', close);
   if (mode === 'window') window.addEventListener('blur', () => { if (!busy) close(); });
 }

@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  BRANCH_PLACEHOLDERS, branchName, branchPrefix, branchPrefixChoices, buildListClipboard, cleanBranchName, cleanPrefix,
-  escapeXml, extractSearch, gitSwitch, isJiraCloudHost, keysInText, keysJql, parseBranchRules, searchUrl, siteOrigin,
-  slugify, textSearchJql, unknownPlaceholders,
+  BRANCH_PLACEHOLDERS, DEFAULT_FORMATS, branchName, branchPrefix, branchPrefixChoices, buildFormatListClipboard,
+  cleanBranchName, cleanPrefix, escapeXml, extractSearch, gitSwitch, isJiraCloudHost, keysInText, keysJql,
+  parseBranchRules, searchUrl, siteOrigin, slugify, textSearchJql, unknownPlaceholders,
 } from '../lib/format.js';
 
 const ORIGIN = 'https://your-team.atlassian.net';
@@ -119,12 +119,13 @@ test('list clipboard: rich bullet list, plain lines, Markdown lines', () => {
     { key: 'PAY-9836', summary: '[Payments] Job failed' },
     { key: 'SUP-1', summary: 'Smith&Sons <x>' },
   ];
-  const list = buildListClipboard('list', issues, ORIGIN);
+  const [link, markdown] = DEFAULT_FORMATS;
+  const list = buildFormatListClipboard(link, issues, ORIGIN);
   assert.equal(list.html,
     '<ul><li><a href="https://your-team.atlassian.net/browse/PAY-9836">PAY-9836 - [Payments] Job failed</a></li>'
     + '<li><a href="https://your-team.atlassian.net/browse/SUP-1">SUP-1 - Smith&amp;Sons &lt;x&gt;</a></li></ul>');
   assert.equal(list.text, 'PAY-9836 - [Payments] Job failed\nSUP-1 - Smith&Sons <x>');
-  const md = buildListClipboard('markdown', issues, ORIGIN);
+  const md = buildFormatListClipboard(markdown, issues, ORIGIN);
   assert.equal(md.html, undefined);
   assert.equal(md.text,
     '- [PAY-9836 - \\[Payments\\] Job failed](https://your-team.atlassian.net/browse/PAY-9836)\n'

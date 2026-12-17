@@ -26,8 +26,9 @@ Press Alt+Shift+K on a Jira ticket and a menu opens over the page. Type a few le
 
 COPY
 • Copy the ticket as a link named "PAY-1284 - Summary". Teams, Outlook, Slack and Confluence paste it as a clickable title; terminals and commit dialogs get the plain text. Make only the key clickable if you prefer.
-• Copy as Markdown or as the bare URL.
-• Copy a whole Jira search or saved filter as a bulleted list of links, up to 100 tickets.
+• Copy as Markdown, the bare URL or the bare key, or in formats you define yourself. Each format can have its own shortcut, and Copy as… lists them all.
+• Copy a whole Jira search or saved filter, up to 100 tickets, as a bulleted list, one per line, or comma-separated.
+• Copy a column of a board. Ticket Kit asks which column and follows the quick filters you switched on.
 • Copy a branch name built from the ticket, like bugfix/PAY-1284-refund-export-skips-orders. You set its shape with a template and the prefix per issue type (bugfix, fix, chore, none), and the branches already linked in Jira are one keystroke away. Alt+Enter copies the git switch command instead.
 
 OPEN
@@ -36,10 +37,10 @@ OPEN
 • Type j and a space in the address bar, then a key or a few words, to open or find a ticket.
 
 SHORTCUTS
-Alt+Shift+K opens the menu, Alt+Shift+J copies the link, Alt+Shift+B copies a branch name, Alt+Shift+P opens the pull request. Change them on the browser's extension shortcuts page.
+Alt+Shift+K opens the menu, Alt+Shift+J copies the link, Alt+Shift+B copies a branch name, Alt+Shift+P opens the pull request. Formats 2 to 5 and Copy as… get the keys you pick on the browser's extension shortcuts page.
 
 SETTINGS
-The link text, the plain-text version and the Markdown format are templates you can change, with placeholders for key, summary, URL, type, status and project. Branch names have their own template, and prefixes are set per issue type. Your Jira site is detected the first time you use Ticket Kit on it.
+Copy formats are templates you can change, add and reorder, with placeholders for key, summary, URL, type, status, project and any other Jira field, custom fields included. Branch names have their own template, and prefixes are set per issue type. Your Jira site is detected the first time you use Ticket Kit on it.
 
 PRIVACY
 Ticket Kit talks only to your own Jira site, from your browser, with your existing login. It has no server, sends nothing to its developer or anyone else, and collects no analytics. It works with Jira Cloud sites on atlassian.net. Self-hosted Jira Server and Data Center are not supported.

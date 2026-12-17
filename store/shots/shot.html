@@ -38,6 +38,17 @@
   .pane .msg { font-size: 15px; } .pane a { color: var(--link); }
   .term { background: #1b2531; color: #e5eaf1; border-radius: 8px; padding: 12px 14px; font: 13px/1.6 var(--mono); }
   .term .p { color: #7ea8ff; }
+  .board { padding: 22px 36px; display: grid; gap: 14px; }
+  .board h2 { margin: 0; font-size: 22px; }
+  .qf { display: flex; gap: 8px; font-size: 13px; }
+  .qf span { border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; color: var(--muted); }
+  .qf span.on { background: #e2ebfb; border-color: #b9cdf3; color: var(--blue); font-weight: 600; }
+  .cols { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  .col { background: #f3f5f8; border-radius: 8px; padding: 10px; display: grid; gap: 8px; align-content: start; min-height: 420px; }
+  .col b { font-size: 12px; letter-spacing: .05em; color: var(--muted); text-transform: uppercase; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 10px; display: grid; gap: 6px; font-size: 13px; }
+  .card i { display: block; height: 8px; border-radius: 4px; background: #edf0f4; }
+  .card span { font: 12px var(--mono); color: var(--muted); }
   ul.rich { margin: 0; padding-left: 20px; font-size: 14px; display: grid; gap: 4px; } ul.rich a { color: var(--link); }
 </style>
 </head>
@@ -73,9 +84,9 @@
   const scene = new URLSearchParams(location.search).get('scene') || 'menu';
   const CAPTIONS = {
     menu: ['Every Jira action, one shortcut away', '⌥⇧K opens a menu over the ticket. Type to filter it, or type a key to open that ticket.'],
-    filter: ['Type a few letters, run it with Enter', 'Copy the link, the Markdown or the URL, copy a branch name, or open the pull request.'],
     branch: ['Branch names straight from the ticket', 'Your prefix for each issue type, plus the branches already linked in Jira. ⌥↵ copies the git command.'],
     pr: ['Jump to the pull request', 'With one open pull request it opens right away. Otherwise pick one, or open them all in tabs with ⇧↵.'],
+    board: ['Copy a whole board column', 'Pick the column, get its tickets in any format. Quick filters you switched on above the board apply.'],
     copied: ['Links named after the ticket', 'Rich editors get "PAY-1284 - Summary" as a link. Plain-text places get the text. Whole searches copy as a list.'],
   };
   const [title, sub] = CAPTIONS[scene] ?? CAPTIONS.menu;
@@ -83,6 +94,18 @@
   document.getElementById('sub').textContent = sub;
 
   const stage = document.getElementById('stage');
+  if (scene === 'board') {
+    document.getElementById('url').textContent = 'your-team.atlassian.net/jira/software/c/projects/PAY/boards/19?quickFilter=12';
+    const columns = [['To Do', ['PAY-1290', 'PAY-1302', 'PAY-1311']], ['In Progress', ['PAY-1284', 'PAY-1305']],
+      ['In Review', ['PAY-1288']], ['Done', ['PAY-1250', 'PAY-1262', 'PAY-1266']]];
+    const board = document.createElement('div');
+    board.className = 'board';
+    board.innerHTML = `<div class="crumbs">Projects / Payments</div><h2>PAY board</h2>
+      <div class="qf"><span class="on">Only my issues</span><span>Recently updated</span><span>Bugs</span></div>
+      <div class="cols">${columns.map(([name, keys]) => `<div class="col"><b>${name}</b>${keys.map((k) => (
+        `<div class="card"><i style="width:92%"></i><i style="width:64%"></i><span>${k}</span></div>`)).join('')}</div>`).join('')}</div>`;
+    stage.replaceChildren(board);
+  }
   if (scene === 'copied') {
     document.getElementById('badge').hidden = false;
     const paste = document.createElement('div');
@@ -103,10 +126,10 @@
     showToast('ok', 'Copied PAY-1284', 'PAY-1284 - Refund export skips orders with an ampersand in the customer name');
     window.setTimeout = realTimeout;
   } else {
-    const level = scene === 'branch' || scene === 'pr' ? scene : 'root';
+    const level = scene === 'branch' || scene === 'pr' ? scene : scene === 'board' ? 'columns' : 'root';
     const frame = document.createElement('iframe');
     frame.className = 'menu';
-    frame.src = `menu-frame.html?tab=1&mode=overlay&level=${level}&scene=${scene}`;
+    frame.src = `menu-frame.html?tab=1&mode=overlay&level=${level}&scene=${scene}${scene === 'board' ? '&format=key' : ''}`;
     stage.append(frame);
   }
 </script>
