@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   BRANCH_PLACEHOLDERS, DEFAULT_FORMATS, branchName, branchPrefix, branchPrefixChoices, buildFormatListClipboard,
   cleanBranchName, cleanPrefix, escapeXml, extractSearch, gitSwitch, isJiraCloudHost, keysInText, keysJql,
-  parseBranchRules, searchUrl, siteOrigin, slugify, textSearchJql, unknownPlaceholders,
+  openTabsNotice, parseBranchRules, searchUrl, siteOrigin, slugify, textSearchJql, unknownPlaceholders,
 } from '../lib/format.js';
 
 const ORIGIN = 'https://your-team.atlassian.net';
@@ -147,4 +147,20 @@ test('site origin accepts a Jira Cloud host or URL, and nothing else', () => {
 
 test('omnibox descriptions escape XML', () => {
   assert.equal(escapeXml('A & B <c> "d"'), 'A &amp; B &lt;c&gt; &quot;d&quot;');
+});
+
+test('opening tickets in tabs warns only when the cap left some out', () => {
+  assert.equal(openTabsNotice({ opened: 3, total: 3, where: 'In review' }), null);
+  assert.equal(openTabsNotice({ opened: 12, more: false }), null);
+  assert.deepEqual(openTabsNotice({ opened: 20, total: 34, where: 'Done' }), {
+    title: 'Opened the first 20 of 34 tickets from Done',
+    detail: 'The other 14 stay closed. The cap is 20 tabs.',
+  });
+  assert.deepEqual(openTabsNotice({ opened: 20, total: 50, where: 'the board' }).title,
+    'Opened the first 20 of 50 tickets from the board');
+  // A search doesn't say how many tickets it has, only that there are more.
+  assert.deepEqual(openTabsNotice({ opened: 20, more: true }), {
+    title: 'Opened the first 20 tickets of this search',
+    detail: 'The others stay closed. The cap is 20 tabs.',
+  });
 });

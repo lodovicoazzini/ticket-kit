@@ -33,11 +33,12 @@ COPY
 
 OPEN
 • Open the ticket's pull request. With one open pull request it opens straight away; otherwise pick from the list, or open all of them in tabs with Shift+Enter.
+• Open a board column or a whole search in tabs, up to 20 tickets at once, gathered in one tab group.
 • Select a ticket key on any page, right-click, and choose "Open in Jira".
 • Type j and a space in the address bar, then a key or a few words, to open or find a ticket.
 
 SHORTCUTS
-Alt+Shift+K opens the menu, Alt+Shift+J copies the link, Alt+Shift+B copies a branch name, Alt+Shift+P opens the pull request. Formats 2 to 5 and Copy as… get the keys you pick on the browser's extension shortcuts page.
+Alt+Shift+K opens the menu, Alt+Shift+J copies the link, Alt+Shift+B copies a branch name, Alt+Shift+P opens the pull request. Formats 2 to 5, Copy as… and Open in tabs get the keys you pick on the browser's extension shortcuts page.
 
 SETTINGS
 Copy formats are templates you can change, add and reorder, with placeholders for key, summary, URL, type, status, project and any other Jira field, custom fields included. Branch names have their own template, and prefixes are set per issue type. Your Jira site is detected the first time you use Ticket Kit on it.

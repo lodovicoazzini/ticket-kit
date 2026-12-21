@@ -2,6 +2,8 @@
 // or as a small popup window (mode=window). All Jira work happens in the service worker, which
 // runs it inside the tab given by ?tab=.
 
+import { OPEN_TABS_MAX } from './lib/format.js';
+
 const params = new URLSearchParams(location.search);
 const tabId = Number(params.get('tab'));
 const mode = params.get('mode') === 'window' ? 'window' : 'overlay';
@@ -29,10 +31,11 @@ const LIST_STYLE = { bullets: 'as a bulleted list', lines: 'one per line', comma
 
 let ctx = null;           // from the service worker: key, ticket previews, search, selection keys
 let shortcuts = {};       // command name -> shortcut text
-let level = 'root';       // 'root' | 'branch' | 'pr' | 'formats' | 'columns'
+let level = 'root';       // 'root' | 'branch' | 'pr' | 'formats' | 'columns' | 'open-columns'
 let trail = [];           // the levels Escape goes back to
 let startLevel = 'root';  // a shortcut can open the menu on a level; Escape there closes it if it's a picker
 let levelFormat = '';     // columns: the id of the format to copy in
+const PICKERS = ['formats', 'columns', 'open-columns'];
 let active = 0;
 let moved = false;        // the user moved the selection since the list last changed
 let flat = [];
@@ -60,7 +63,7 @@ async function init() {
   ctx = context;
   shortcuts = Object.fromEntries(commands.map((c) => [c.name, c.shortcut]));
   const start = params.get('level');
-  if (['pr', 'branch', 'formats', 'columns'].includes(start)) {
+  if (['pr', 'branch', ...PICKERS].includes(start)) {
     startLevel = start;
     enterLevel(start, params.get('format') ?? '', false);
   }
@@ -157,19 +160,31 @@ function ticketItems() {
 }
 
 function searchItems() {
-  return ctx.formats.map((f, i) => ({
-    icon: i === 0 ? 'list' : formatIcon(f), title: `Copy results as ${f.name}`, sub: listSub(f),
-    kbd: i === 0 ? shortcuts['copy-list'] : undefined, keys: `copy results list search all tickets ${f.kind}`,
-    run: () => run('copy-list', { id: f.id }),
-  }));
+  return [
+    ...ctx.formats.map((f, i) => ({
+      icon: i === 0 ? 'list' : formatIcon(f), title: `Copy results as ${f.name}`, sub: listSub(f),
+      kbd: i === 0 ? shortcuts['copy-list'] : undefined, keys: `copy results list search all tickets ${f.kind}`,
+      run: () => run('copy-list', { id: f.id }),
+    })),
+    {
+      icon: 'tabs', title: 'Open results in tabs', sub: `Up to ${OPEN_TABS_MAX} tickets, each in its own tab, in search order`,
+      kbd: shortcuts['open-tabs'], keys: 'open tabs results search all tickets group', run: () => run('open-search'),
+    },
+  ];
 }
 
 function boardItems() {
-  return ctx.formats.map((f, i) => ({
-    icon: i === 0 ? 'board' : formatIcon(f), title: `Copy tickets as ${f.name}…`, sub: `Pick a column, then copy it ${LIST_STYLE[f.list] ?? ''}`,
-    kbd: i === 0 ? shortcuts['copy-list'] : undefined, keys: `copy board column list tickets ${f.kind}`,
-    submenu: 'columns', format: f.id,
-  }));
+  return [
+    ...ctx.formats.map((f, i) => ({
+      icon: i === 0 ? 'board' : formatIcon(f), title: `Copy tickets as ${f.name}…`, sub: `Pick a column, then copy it ${LIST_STYLE[f.list] ?? ''}`,
+      kbd: i === 0 ? shortcuts['copy-list'] : undefined, keys: `copy board column list tickets ${f.kind}`,
+      submenu: 'columns', format: f.id,
+    })),
+    {
+      icon: 'tabs', title: 'Open tickets in tabs…', sub: 'Pick a column, then open each ticket in its own tab',
+      kbd: shortcuts['open-tabs'], keys: 'open tabs board column tickets group', submenu: 'open-columns',
+    },
+  ];
 }
 
 /** What the Copy as… picker copies: the ticket, else the search, else a board column. */
@@ -200,23 +215,29 @@ function formatsModel(q) {
   ];
 }
 
+/** The column picker. It copies in levelFormat, or on the open-columns level opens the tickets in tabs. */
 function columnsModel(q) {
   if (!columns) return [{ title: '', items: [], note: 'Reading the board from Jira…' }];
   if (!columns.ok) return [{ title: '', items: [], note: columns.error, err: true }];
+  const open = level === 'open-columns';
+  const pick = (column) => (open ? run('open-board', { column }) : run('copy-board', { id: levelFormat, column }));
   const toks = tokens(q);
   const keys = (c) => (c.total > c.keys.length ? `${c.keys.join(', ')} and ${c.total - c.keys.length} more` : c.keys.join(', '));
+  const capped = (n) => open && n > OPEN_TABS_MAX;
   const items = columns.columns.map((c, i) => ({
-    icon: 'col', title: c.name, hl: true, sub: c.total ? keys(c) : 'Empty', count: String(c.total),
-    run: () => run('copy-board', { id: levelFormat, column: i }),
+    icon: 'col', title: c.name, hl: true, count: String(c.total), run: () => pick(i),
+    sub: !c.total ? 'Empty' : capped(c.total) ? `Opens the first ${OPEN_TABS_MAX} of ${c.total}` : keys(c),
   })).filter((it) => !toks.length || matches(it.title, toks));
   const total = columns.columns.reduce((n, c) => n + c.total, 0);
+  const max = open ? OPEN_TABS_MAX : 100;
   const all = !toks.length || matches('all columns', toks) ? [{
-    icon: 'board', title: 'All columns', sub: total > 100 ? `The first 100 of ${total} tickets, in board order` : `${total} tickets, in board order`,
-    count: String(total), run: () => run('copy-board', { id: levelFormat, column: -1 }),
+    icon: 'board', title: 'All columns', count: String(total), run: () => pick(-1),
+    sub: total > max ? `${open ? 'Opens the' : 'The'} first ${max} of ${total} tickets, in board order` : `${total} tickets, in board order`,
   }] : [];
   const notes = [
     columns.applied.length ? `Filtered by ${columns.applied.join(', ')}.` : '',
-    columns.ignored.length ? `Not filtered by ${columns.ignored.join(', ')}: the copy has more tickets than the board shows.` : '',
+    columns.ignored.length
+      ? `Not filtered by ${columns.ignored.join(', ')}: the ${open ? 'tabs have' : 'copy has'} more tickets than the board shows.` : '',
   ].filter(Boolean).join(' ');
   return [
     { title: 'Column', items, note: notes || null },
@@ -333,7 +354,7 @@ function svg(name) {
 function render() {
   const q = $('q').value;
   const groups = level === 'branch' ? branchModel(q) : level === 'pr' ? prModel(q) : level === 'formats' ? formatsModel(q)
-    : level === 'columns' ? columnsModel(q) : rootModel(q);
+    : level === 'columns' || level === 'open-columns' ? columnsModel(q) : rootModel(q);
   const toks = level === 'root' && EXACT_KEY.test(q.trim()) ? [] : tokens(q);
   const list = $('list');
   list.textContent = '';
@@ -430,9 +451,11 @@ function renderChrome() {
   crumb.hidden = level === 'root';
   crumb.textContent = {
     branch: 'Copy branch name', pr: 'Open pull request', formats: 'Copy as', columns: `Copy as ${formatName}`,
+    'open-columns': 'Open in tabs',
   }[level] ?? '';
   $('q').placeholder = {
     branch: 'Filter branches', pr: 'Filter pull requests', formats: 'Filter formats', columns: 'Filter columns',
+    'open-columns': 'Filter columns',
   }[level] ?? 'Type an action, a ticket key, or words to search Jira';
 
   const box = $('ctx');
@@ -450,7 +473,7 @@ function renderChrome() {
   } else if (level === 'pr') {
     chip.textContent = ctx.key;
     txt.textContent = 'Pull requests from Jira\'s Development panel';
-  } else if (level === 'columns') {
+  } else if (level === 'columns' || level === 'open-columns') {
     chip.textContent = 'Board';
     txt.textContent = columns?.ok
       ? [columns.name, columns.sprint, columns.applied.length ? `filtered by ${columns.applied.join(', ')}` : ''].filter(Boolean).join(' · ')
@@ -463,7 +486,7 @@ function renderChrome() {
     txt.textContent = ctx.search;
   } else if (ctx.board) {
     chip.textContent = 'Board';
-    txt.textContent = 'Copy a column in any format';
+    txt.textContent = 'Copy a column in any format, or open it in tabs';
   } else {
     chip.textContent = ctx.host || 'This tab';
     txt.textContent = 'No Jira ticket in this tab';
@@ -478,6 +501,7 @@ function renderChrome() {
     pr: [['↵', 'open in a new tab'], ['⇧↵', 'open all shown'], esc],
     formats: [['↑↓', 'move'], ['↵', ctx?.ok && pickerTarget() === 'board' ? 'pick a column' : 'copy'], ['1–9', 'pick that format'], esc],
     columns: [['↑↓', 'move'], ['↵', 'copy'], esc],
+    'open-columns': [['↑↓', 'move'], ['↵', 'open in tabs'], esc],
   }[level];
   const foot = $('foot');
   foot.textContent = '';
@@ -517,7 +541,7 @@ function renderNews() {
   link.textContent = news.link;
   link.addEventListener('click', () => {
     send('menu:news', { op: 'dismiss' }).catch(() => {});
-    run('options');
+    run(news.action === 'shortcuts' ? 'shortcuts' : 'options');
   });
   text.append(' ', link);
   const dismiss = document.createElement('button');
@@ -581,18 +605,18 @@ function enterLevel(next, format = '', push = true) {
     send('menu:prs').then((r) => { prs = r; if (level === 'pr') render(); },
       (err) => { prs = { ok: false, error: err.message }; render(); });
   }
-  if (next === 'columns' && !columns) {
-    send('menu:columns').then((r) => { columns = r; if (level === 'columns') render(); },
+  if ((next === 'columns' || next === 'open-columns') && !columns) {
+    send('menu:columns').then((r) => { columns = r; if (level === 'columns' || level === 'open-columns') render(); },
       (err) => { columns = { ok: false, error: err.message }; render(); });
   }
 }
 
 /**
  * Where Escape and Backspace lead: the previous level, else the root. The Copy as… picker and the
- * column picker, when a shortcut opened the menu on them, have nothing behind them.
+ * column pickers, when a shortcut opened the menu on them, have nothing behind them.
  */
 function canGoBack() {
-  return trail.length > 0 || (level !== 'root' && !(level === startLevel && ['formats', 'columns'].includes(level)));
+  return trail.length > 0 || (level !== 'root' && !(level === startLevel && PICKERS.includes(level)));
 }
 
 function goBack() {

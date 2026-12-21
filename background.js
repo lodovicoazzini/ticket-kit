@@ -1,8 +1,9 @@
 import {
-  FORMAT_COMMANDS, LEGACY_FORMAT_KEYS, LIST_MAX, branchName, branchPrefix, branchPrefixChoices,
+  FORMAT_COMMANDS, LEGACY_FORMAT_KEYS, LIST_MAX, OPEN_TABS_MAX, branchName, branchPrefix, branchPrefixChoices,
   buildFormatClipboard, buildFormatListClipboard, escapeXml, extractBoard, extractKey, extractSearch, fieldValues,
   findFormat, formatFields, formatsFromLegacy, gitSwitch, isJiraCloudHost, issueUrl, keysInText, keysJql, matchFields,
-  nextNewsState, pendingNews, searchUrl, settingsFrom, siteOrigin, textSearchJql, ticketValues, whatsNewAfter,
+  nextNewsState, openTabsNotice, pendingNews, searchUrl, settingsFrom, siteOrigin, textSearchJql, ticketValues,
+  whatsNewAfter,
 } from './lib/format.js';
 import {
   mountMenu, pickTickets, readBoard, readDev, readFields, readSelection, readTicket, runSearch, showToast,
@@ -14,6 +15,7 @@ const COMMAND = {
   branch: 'copy-branch',
   pr: 'open-pr',
   list: 'copy-list',
+  tabs: 'open-tabs',
 };
 const MENU_FORMAT = 'format:';
 const MENU_ISSUE_LINK = 'copy-issue-link';
@@ -25,7 +27,6 @@ const BADGE = {
   err: { text: '!', color: '#b5382a' },
 };
 const STATUS_ORDER = { OPEN: 0, MERGED: 1, DECLINED: 2 };
-const OPEN_ALL_MAX = 20;
 const EXACT_KEY = /^[A-Za-z][A-Za-z0-9_]*-\d+$/;
 
 // ---------- Entry points ----------
@@ -95,6 +96,7 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
   else if (command === COMMAND.branch) await copyBranch(target);
   else if (command === COMMAND.pr) await openPullRequest(target);
   else if (command === COMMAND.list) await copyResults(target);
+  else if (command === COMMAND.tabs) await openResults(target);
 });
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
@@ -351,6 +353,106 @@ async function copyBoard(tab, formatId, column) {
     [problem, filters].filter(Boolean).join(' ') || `${issues[0].key} - ${issues[0].summary}`);
 }
 
+// ---------- 4. Tickets in tabs ----------
+
+/** The "Open in tabs" shortcut: the search's tickets, or a column of the board, which the menu asks for. */
+async function openResults(tab) {
+  const url = tab.url ?? '';
+  if (extractSearch(url)) await openSearchTabs(tab);
+  else if (extractBoard(url)) await openMenu(tab, 'open-columns');
+  else await notify(tab.id, 'err', 'No Jira search or board on this page', 'Open a search, a saved filter or a board, then try again.');
+}
+
+/** Opens the first OPEN_TABS_MAX tickets of the search in the tab, in search order. */
+async function openSearchTabs(tab) {
+  const search = extractSearch(tab.url ?? '');
+  if (!search) {
+    await notify(tab.id, 'err', 'No Jira search on this page', 'Open a search or a saved filter, then try again.');
+    return;
+  }
+  const result = await runInTab(tab.id, runSearch, [new URL(tab.url).origin, search, OPEN_TABS_MAX]);
+  if (!result?.ok) {
+    await notify(tab.id, 'err', 'Could not run this search', result?.error ?? 'The page did not answer. Reload it and try again.');
+    return;
+  }
+  if (!result.issues.length) {
+    await notify(tab.id, 'warn', 'This search has no tickets', 'Nothing was opened.');
+    return;
+  }
+  await openTicketTabs(tab, result.issues, { more: result.more });
+}
+
+/** Opens the tickets of one column of the board, or of all of them with column -1, in board order. */
+async function openBoardTabs(tab, column) {
+  const data = await boardData(tab);
+  if (!data.ok) {
+    await notify(tab.id, 'err', 'Could not read this board', data.error);
+    return;
+  }
+  const all = column === -1;
+  const picked = all ? null : data.columns[column];
+  if (!all && !picked) {
+    await notify(tab.id, 'err', 'That column is gone', 'The board changed. Open the menu again.');
+    return;
+  }
+  const where = all ? 'the board' : picked.name;
+  const issues = all ? data.columns.flatMap((c) => c.issues) : picked.issues;
+  if (!issues.length) {
+    await notify(tab.id, 'warn', `No tickets in ${where}`, data.applied.length ? `Filtered by ${data.applied.join(', ')}.` : 'Nothing was opened.');
+    return;
+  }
+  const total = all ? data.columns.reduce((n, c) => n + c.total, 0) : picked.total;
+  await openTicketTabs(tab, issues, { total, where });
+}
+
+/**
+ * Opens the first OPEN_TABS_MAX tickets next to the tab, the first in front, and puts them in one
+ * tab group. When some were left out, the first ticket's tab says so once it has loaded: the tab
+ * the action started from is behind it by then. Opening them all needs no notice.
+ */
+async function openTicketTabs(tab, issues, { total, more = false, where }) {
+  const origin = new URL(tab.url).origin;
+  const shown = issues.slice(0, OPEN_TABS_MAX);
+  const created = await createTabs(shown.map((i) => issueUrl(origin, i.key)), tab);
+  await groupTabs(created);
+  const notice = openTabsNotice({ opened: created.length, total, more: more || issues.length > shown.length, where });
+  // Not awaited: the menu waits for this action to finish, and the page may take seconds to load.
+  if (notice && created[0]) {
+    tabLoaded(created[0].id, origin)
+      .then(() => notify(created[0].id, 'warn', notice.title, notice.detail))
+      .catch((err) => console.warn('Could not show the notice', err));
+  }
+}
+
+/**
+ * Puts the tabs in one new tab group, without a name: naming it would need the tabGroups
+ * permission. Browsers without tab groups, and a single tab, are left as they are.
+ */
+async function groupTabs(tabs) {
+  if (tabs.length < 2 || typeof chrome.tabs.group !== 'function') return;
+  try {
+    await chrome.tabs.group({ tabIds: tabs.map((t) => t.id), createProperties: { windowId: tabs[0].windowId } });
+  } catch (err) {
+    console.warn('Could not group the tabs', err);
+  }
+}
+
+/** Resolves once the tab has loaded a page on origin, or after timeoutMs, or when it is closed. */
+function tabLoaded(tabId, origin, timeoutMs = 15000) {
+  return new Promise((resolve) => {
+    const ready = (t) => t?.status === 'complete' && (t.url ?? '').startsWith(origin);
+    const listener = (id, _info, t) => { if (id === tabId && ready(t)) done(); };
+    const timer = setTimeout(done, timeoutMs);
+    function done() {
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(listener);
+      resolve();
+    }
+    chrome.tabs.onUpdated.addListener(listener);
+    chrome.tabs.get(tabId).then((t) => { if (ready(t)) done(); }, done);
+  });
+}
+
 // ---------- 5. Keys in selected text ----------
 
 async function openFromSelection(tab, text) {
@@ -595,11 +697,14 @@ async function runMenuAction(tab, action, args) {
     case 'copy-branch': return copyBranch(tab, args);
     case 'copy-list': return copyList(tab, args.id);
     case 'copy-board': return copyBoard(tab, args.id, Number.isInteger(args.column) ? args.column : -1);
+    case 'open-board': return openBoardTabs(tab, Number.isInteger(args.column) ? args.column : -1);
+    case 'open-search': return openSearchTabs(tab);
     case 'open-url': return openUrl(args.url, tab);
     case 'open-urls': return openUrls(args.urls, tab);
     case 'open-keys': return openKeys(keysInText((args.keys ?? []).join(' ')), tab);
     case 'search-text': return openTextSearch(String(args.text ?? ''), tab);
     case 'options': return chrome.runtime.openOptionsPage();
+    case 'shortcuts': return chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
     default: throw new Error(`Unknown action ${action}`);
   }
 }
@@ -667,25 +772,31 @@ function originOf(url) {
   }
 }
 
-/** Opens a link next to the tab, honouring the address bar's disposition when there is one. */
 /**
- * Opens each https link in its own tab right after `tab`, in the given order, at most OPEN_ALL_MAX.
- * The first one comes to the front.
+ * Opens each https link in its own tab, at most OPEN_TABS_MAX. Pull requests live outside Jira,
+ * where Ticket Kit can't show a notice, so a cut list only gets the amber badge, on the first
+ * new tab, which is the one in front.
  */
 async function openUrls(urls, tab) {
   const list = [...new Set((Array.isArray(urls) ? urls : []).filter((u) => /^https:\/\//.test(u ?? '')))];
-  for (const [i, url] of list.slice(0, OPEN_ALL_MAX).entries()) {
-    await chrome.tabs.create({
+  const created = await createTabs(list.slice(0, OPEN_TABS_MAX), tab);
+  if (list.length > OPEN_TABS_MAX && created[0]) await notify(created[0].id, 'warn', null, null, { toast: false });
+}
+
+/** Opens each link in its own tab right after `tab`, in the given order, the first in front. Returns the new tabs. */
+async function createTabs(urls, tab) {
+  const created = [];
+  for (const [i, url] of urls.entries()) {
+    created.push(await chrome.tabs.create({
       url,
       active: i === 0,
       ...(tab ? { windowId: tab.windowId, index: tab.index + 1 + i, openerTabId: tab.id } : {}),
-    });
+    }));
   }
-  if (list.length > OPEN_ALL_MAX && tab) {
-    await notify(tab.id, 'warn', `Opened the first ${OPEN_ALL_MAX} of ${list.length}`, 'Open the others from the list.');
-  }
+  return created;
 }
 
+/** Opens a link next to the tab, honouring the address bar's disposition when there is one. */
 async function openUrl(url, tab, disposition = 'newForegroundTab') {
   if (!/^https:\/\//.test(url ?? '')) throw new Error('Refusing to open a link that is not https');
   if (disposition === 'currentTab' && tab) {
@@ -729,9 +840,9 @@ async function copyOrReport(tabId, clip) {
 
 /**
  * Badge on the toolbar icon for 2.5 seconds, plus a notice in the page when the page allows scripts.
- * Without a tabId the badge goes on every tab and there is no notice.
+ * Without a tabId the badge goes on every tab and there is no notice; toast: false skips it too.
  */
-async function notify(tabId, kind, title, detail) {
+async function notify(tabId, kind, title, detail, { toast = true } = {}) {
   const { text, color } = BADGE[kind];
   try {
     await Promise.all([
@@ -743,7 +854,7 @@ async function notify(tabId, kind, title, detail) {
   } catch (err) {
     console.warn('Could not set badge', err);
   }
-  if (tabId !== undefined) await runInTab(tabId, showToast, [kind, title, detail]);
+  if (tabId !== undefined && toast) await runInTab(tabId, showToast, [kind, title, detail]);
 }
 
 // The service worker has no DOM, so the clipboard write happens in an offscreen document.

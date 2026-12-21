@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Ticket Kit",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Copy Jira tickets, searches and board columns in your own formats, copy branch names, and open tickets and pull requests.",
   "minimum_chrome_version": "116",
   "homepage_url": "https://github.com/lodovicoazzini/ticket-kit",
@@ -45,6 +45,9 @@
     "copy-format-5": { "description": "Copy in format 5" },
     "copy-list": {
       "description": "Copy the search results, or a board column, in format 1"
+    },
+    "open-tabs": {
+      "description": "Open the search results, or a board column, in tabs"
     }
   },
   "omnibox": { "keyword": "j" },

@@ -2,7 +2,8 @@
 
 A browser extension for people who live in Jira Cloud. It copies the open ticket, a whole search or a board column in
 formats you define (a link named after the ticket, Markdown, the URL, the bare key, or your own), copies a branch name,
-opens tickets from selected text or the address bar, and opens a ticket's pull request. One shortcut opens a menu with
+opens tickets from selected text or the address bar, opens a board column or a search in tabs, and opens a ticket's
+pull request. One shortcut opens a menu with
 every action, searchable by text.
 
 Works in Chrome, Edge and other Chromium browsers (Dia included) with Jira Cloud sites on `atlassian.net`.
@@ -20,6 +21,7 @@ Self-hosted Jira (Server or Data Center) isn't supported.
 | Open pull request | Alt+Shift+P | Opens the ticket's only open pull request, or lists them all (open, merged, declined) in the menu. Shift+Enter in the list opens every pull request it shows, each in its own tab. A setting makes the shortcut open all the open ones straight away. |
 | Copy results as a list | none, set your own | On a Jira search, saved filter or list view: up to 100 tickets in format 1. The menu offers every format. On a board it asks for a column first. |
 | Copy a board column | a format's shortcut on a board | On a kanban board, or the active sprint of a scrum board, the menu asks for a column (or all of them) and copies up to 100 of its tickets in that format. It follows the quick filters and the people you picked above the board. |
+| Open in tabs | none, set your own | On a board the menu asks for a column (or all of them); on a search or saved filter it takes the results. Opens up to 20 tickets, each in its own tab, in board or search order. The first comes to the front and all of them go in one tab group. |
 | Open in Jira | right-click selected text | Opens the key in the selection. Several keys open one search. Works on any site. |
 | Address bar keyword | type `j` and a space | `j PAY-1284` opens the ticket; `j refund export` suggests matching tickets. |
 
@@ -29,8 +31,8 @@ the selected row in search detail view. With no ticket open it copies the whole 
 After each action a short notice appears at the bottom of the page and the toolbar icon shows a badge:
 green ✓ for done, amber ! for done with a caveat (for example the summary couldn't be read), red ! for nothing done.
 
-Browsers let an extension preset only four shortcuts, so Copy as…, formats 2 to 5 and "Copy results as a list" start
-without one. Set them, or change the others, on the browser's extension shortcuts page (`chrome://extensions/shortcuts`).
+Browsers let an extension preset only four shortcuts, so Copy as…, formats 2 to 5, "Copy results as a list" and
+"Open in tabs" start without one. Set them, or change the others, on the browser's extension shortcuts page (`chrome://extensions/shortcuts`).
 
 ## Install
 
@@ -149,7 +151,7 @@ There is no content script: nothing runs on a page until you use the extension t
   `/rest/api/3/issue/{key}` for ticket details, `/rest/api/3/search/jql` for lists, `/rest/api/3/issue/picker` for
   ticket search. If the ticket call fails, the summary comes from the tab title or the page heading.
 - After an update the menu shows a short What's new note, kept in `chrome.storage.local`. It goes away when closed
-  with ×, when its link to Options is used, or after the menu has shown it five times. New installs don't get one.
+  with ×, when its link is used, or after the menu has shown it five times. New installs don't get one.
   The notes live in `WHATS_NEW` in `lib/format.js`; a release that adds one says what changed since the last version
   in the store.
 - When a format names a Jira field, `/rest/api/3/field` turns the name into a field ID, once per site while the
@@ -159,6 +161,10 @@ There is no content script: nothing runs on a page until you use the extension t
   kanban board its sub-filter. Quick filters (`?quickFilter=` in the address) add their JQL, and people picked above the
   board (`?assignee=`) add an assignee clause. The search box and the label, type and epic filters aren't applied; the
   notice says so when one is on.
+- Open in tabs stops at 20 tabs. The tickets go in one tab group with no name, because `chrome.tabs.group` needs no
+  permission while naming a group needs `tabGroups`, which Chrome shows as a warning. When the cap leaves tickets out,
+  the notice appears in the first ticket's tab once it has loaded, since the board or search is behind it by then.
+  Pull requests open outside Jira, where Ticket Kit can't show a notice, so a cut list there only gets the amber badge.
 - Branches and pull requests come from the data behind Jira's Development panel, `/rest/dev-status/latest/issue/detail`.
   Atlassian doesn't document that endpoint. If it changes, those two actions show an error and the rest keeps working.
 - Jira's built-in filters (negative ids) don't share their JQL, so for those the extension asks you to run the search first.
