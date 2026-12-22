@@ -20,7 +20,7 @@ Self-hosted Jira (Server or Data Center) isn't supported.
 | Copy branch name | Alt+Shift+B | `bugfix/PAY-1284-refund-export-skips-orders-with-an`. The shape follows your template, the prefix your rules per issue type. In the menu you also get the other prefixes and the branches already linked in Jira. Alt+Enter copies `git switch -c ...` instead. |
 | Open pull request | Alt+Shift+P | Opens the ticket's only open pull request, or lists them all (open, merged, declined) in the menu. Shift+Enter in the list opens every pull request it shows, each in its own tab. A setting makes the shortcut open all the open ones straight away. |
 | Copy results as a list | none, set your own | On a Jira search, saved filter or list view: up to 100 tickets in format 1. The menu offers every format. On a board it asks for a column first. |
-| Copy a board column | a format's shortcut on a board | On a kanban board, or the active sprint of a scrum board, the menu asks for a column (or all of them) and copies up to 100 of its tickets in that format. It follows the quick filters and the people you picked above the board. |
+| Copy a board column | a format's shortcut on a board | On a kanban board, or the active sprint of a scrum board, the menu asks for a column (or all of them) and copies up to 100 of its tickets in that format. It follows the filter, the quick filters and the people you picked above the board. |
 | Open in tabs | none, set your own | On a board the menu asks for a column (or all of them); on a search or saved filter it takes the results. Opens up to 20 tickets, each in its own tab, in board or search order. The first comes to the front and all of them go in one tab group. |
 | Open in Jira | right-click selected text | Opens the key in the selection. Several keys open one search. Works on any site. |
 | Address bar keyword | type `j` and a space | `j PAY-1284` opens the ticket; `j refund export` suggests matching tickets. |
@@ -158,8 +158,9 @@ There is no content script: nothing runs on a page until you use the extension t
   service worker runs. The ticket, search and board calls then ask for those fields as well.
 - Boards come from Jira's Agile API, `/rest/agile/1.0/board/{id}/configuration` for the columns and
   `/rest/agile/1.0/board/{id}/issue` for the tickets, one query per column. A scrum board adds its active sprints, a
-  kanban board its sub-filter. Quick filters (`?quickFilter=` in the address) add their JQL, and people picked above the
-  board (`?assignee=`) add an assignee clause. The search box and the label, type and epic filters aren't applied; the
+  kanban board its sub-filter. Quick filters (`?quickFilter=` in the address) add their JQL, the board's Filter button adds
+  the JQL it writes into the address (`?filter=`), and people picked above the board (`?assignee=`) add an assignee
+  clause. The search box and the label, type and epic filters aren't applied; the
   notice says so when one is on.
 - Open in tabs stops at 20 tabs. The tickets go in one tab group with no name, because `chrome.tabs.group` needs no
   permission while naming a group needs `tabGroups`, which Chrome shows as a warning. When the cap leaves tickets out,
@@ -199,6 +200,7 @@ Manual checks before a release, on a Jira Cloud site of your own:
 - [ ] Add a format, rename it, move it to place 2: the icon's right-click menu and the Shortcuts card follow.
 - [ ] On a kanban board, format 4's shortcut lists the columns with counts; Enter copies that column's keys. "All columns" copies them all.
 - [ ] On a scrum board the columns hold the active sprint. A board without an active sprint shows an error.
+- [ ] Set a filter with the board's Filter button (the address gets `?filter=`): the counts match the board and the notice says "Filtered by the board filter".
 - [ ] Switch on a quick filter and a person above the board: the counts drop and the notice names the filters. With text in the board's search box the notice says it isn't applied.
 - [ ] On a team-managed board, the columns and counts match the board.
 - [ ] Alt+Shift+K opens the menu; typing filters it; Escape closes it; Alt+Shift+K again closes it too.

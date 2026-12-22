@@ -88,7 +88,7 @@ test('findFormat falls back to the first format', () => {
 
 test('extractBoard reads the board and the filters switched on above it', () => {
   assert.deepEqual(extractBoard(`${ORIGIN}/jira/software/c/projects/PAY/boards/19`),
-    { boardId: '19', quickFilters: [], assignees: [], assigneeJql: '', ignored: [] });
+    { boardId: '19', quickFilters: [], filterJql: '', assignees: [], assigneeJql: '', ignored: [] });
   assert.equal(extractBoard(`${ORIGIN}/jira/software/projects/PAY/boards/3/`).boardId, '3');
   assert.equal(extractBoard(`${ORIGIN}/jira/software/c/projects/PAY/boards/19?selectedIssue=PAY-1`).boardId, '19');
   assert.equal(extractBoard(`${ORIGIN}/secure/RapidBoard.jspa?rapidView=7`).boardId, '7');
@@ -97,6 +97,11 @@ test('extractBoard reads the board and the filters switched on above it', () => 
   assert.deepEqual(filtered.assignees, ['557058:abc', 'unassigned']);
   assert.equal(filtered.assigneeJql, '(assignee in ("557058:abc") OR assignee is EMPTY)');
   assert.deepEqual(filtered.ignored, ['the search box']);
+  // The board's Filter button puts its JQL in the address.
+  const jql = extractBoard(`${ORIGIN}/jira/software/projects/PAY/boards/21?filter=(assignee%20%3D%2062e8cd07%20OR%20Reviewer%20%3D%2062e8cd07)&groupBy=subtask&sprint=`);
+  assert.equal(jql.boardId, '21');
+  assert.equal(jql.filterJql, '(assignee = 62e8cd07 OR Reviewer = 62e8cd07)');
+  assert.deepEqual(jql.ignored, []);
 });
 
 test('extractBoard ignores backlogs, timelines and pages that are not boards', () => {
